@@ -1,0 +1,64 @@
+# Build / distribution
+build/
+dist/
+*.spec
+*.egg-info/
+*.egg
+eggs/
+.eggs/
+
+# PyInstaller
+*.manifest
+*.exe
+*.dll
+*.pyd
+*.so
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# IDE / Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Test data (generated Excel files)
+tests/test_data/
+
+# Logs and temp data (keep dirs, ignore contents)
+app/storage/logs/*
+!app/storage/logs/.gitkeep
+app/storage/temp/*
+!app/storage/temp/.gitkeep
+app/storage/profiles/*
+!app/storage/profiles/.gitkeep
+app/storage/templates/*
+!app/storage/templates/.gitkeep
+data/
+
+# Environment
+.env
+.env.*
+*.env
+
+# OS
+Desktop.ini
+$RECYCLE.BIN/

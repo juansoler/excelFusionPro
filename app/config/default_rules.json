@@ -1,0 +1,17 @@
+{
+  "equivalences": {
+    "nombre": ["nombre", "cliente", "razon social", "razón social", "name", "client", "empresa", "entidad"],
+    "documento": ["documento", "dni", "nif", "cif", "nie", "nif/cif", "cif/nif", "identificador", "id fiscal"],
+    "telefono": ["telefono", "teléfono", "movil", "móvil", "phone", "tel", "contacto", "tlf"],
+    "email": ["email", "correo", "e-mail", "mail", "correo electronico", "correo electrónico"],
+    "fecha": ["fecha", "f alta", "fecha alta", "fecha registro", "date", "alta", "registro"],
+    "direccion": ["direccion", "dirección", "domicilio", "address", "dir"],
+    "codigo_postal": ["codigo postal", "código postal", "cp", "zip", "postal"],
+    "poblacion": ["poblacion", "población", "ciudad", "localidad", "city", "municipio", "provincia"],
+    "pais": ["pais", "país", "country", "nacion", "nación"],
+    "iban": ["iban", "ccc", "cuenta", "cuenta bancaria", "bank account"],
+    "importe": ["importe", "total", "precio", "amount", "coste", "valor", "suma", "base"],
+    "referencia": ["referencia", "ref", "codigo", "código", "id", "num", "numero", "nº"],
+    "observaciones": ["observaciones", "notas", "comments", "obs", "nota", "comentario", "descripcion", "descripción"]
+  }
+}

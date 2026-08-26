@@ -3,12 +3,13 @@ import os
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QTableWidget, QTableWidgetItem, QSpinBox, QHeaderView,
-    QGroupBox, QInputDialog,
+    QGroupBox, QScrollArea, QInputDialog, QFrame, QProgressBar,
+    QApplication
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSize, QThread
+from PySide6.QtGui import QFont
 
-from app.core.excel_reader import ExcelReader
-from app.core.header_detector import HeaderDetector
+from app.core.header_detection_worker import HeaderDetectionWorker
 
 
 class HeaderSelectionPage(QWidget):
@@ -17,9 +18,9 @@ class HeaderSelectionPage(QWidget):
     def __init__(self, main_window):
         super().__init__()
         self.main_window = main_window
-        self.reader = ExcelReader()
-        self.detector = HeaderDetector()
         self.header_results = {}
+        self._thread = None
+        self._worker = None
         self._setup_ui()
 
     def on_activate(self):
@@ -27,12 +28,20 @@ class HeaderSelectionPage(QWidget):
             "Detección de cabeceras",
             "Revise y confirme la fila de cabecera para cada archivo"
         )
-        self._detect_headers()
+        selections = getattr(self.main_window, 'sheet_selections', {})
+        if not selections:
+            return
+        already_detected = (
+            bool(self.header_results)
+            and set(self.header_results.keys()) == set(selections.keys())
+        )
+        if not already_detected:
+            self._detect_headers()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 20, 30, 20)
-        layout.setSpacing(15)
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(30, 10, 30, 10)
+        main_layout.setSpacing(10)
 
         quick_layout = QHBoxLayout()
 
@@ -47,50 +56,97 @@ class HeaderSelectionPage(QWidget):
         quick_layout.addWidget(self.same_row_btn)
 
         quick_layout.addStretch()
-        layout.addLayout(quick_layout)
+        main_layout.addLayout(quick_layout)
 
-        self.header_info_layout = QVBoxLayout()
-        layout.addLayout(self.header_info_layout, 1)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setVisible(False)
+        main_layout.addWidget(self.progress_bar)
+
+        self.status_label = QLabel("")
+        self.status_label.setStyleSheet("color: #7f8c8d; font-size: 12px;")
+        main_layout.addWidget(self.status_label)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        self.cards_widget = QWidget()
+        self.cards_layout = QVBoxLayout(self.cards_widget)
+        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards_layout.setSpacing(15)
+        self.cards_layout.addStretch()
+
+        scroll.setWidget(self.cards_widget)
+        main_layout.addWidget(scroll, 1)
 
     def _detect_headers(self):
-        self._clear_header_info()
+        self._cleanup_thread()
+        self._clear_cards()
         self.header_results.clear()
 
         selections = getattr(self.main_window, 'sheet_selections', {})
         if not selections:
             return
 
-        for file_path, (sheet_name, sheet_info) in selections.items():
-            try:
-                raw_data = self.reader.read_raw_data(file_path, sheet_name)
-                best_row, confidence, scores = self.detector.detect_header_row(
-                    raw_data
-                )
-                result = self.detector.suggest_header_row(
-                    file_path, sheet_name, self.reader
-                )
+        self.auto_all_btn.setEnabled(False)
+        self.same_row_btn.setEnabled(False)
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setMaximum(len(selections))
+        self.progress_bar.setValue(0)
+        self.status_label.setText("Detectando cabeceras...")
 
-                self.header_results[file_path] = {
-                    'suggested_row': best_row,
-                    'confidence': confidence,
-                    'preview_headers': result.get('preview_headers', []),
-                    'preview_data': result.get('preview_data', []),
-                    'sheet_name': sheet_name,
-                }
+        self._thread = QThread()
+        self._worker = HeaderDetectionWorker(selections)
+        self._worker.moveToThread(self._thread)
 
-                self._add_header_card(file_path, best_row, confidence, result)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.status.connect(self._on_status)
+        self._worker.file_result.connect(self._on_file_result)
+        self._worker.file_error.connect(self._on_file_error)
+        self._worker.finished.connect(self._on_finished)
 
-            except Exception as e:
-                self.header_results[file_path] = {
-                    'error': str(e),
-                    'sheet_name': sheet_name,
-                }
+        self._thread.started.connect(self._worker.run)
+        self._worker.finished.connect(self._thread.quit)
+        self._worker.finished.connect(self._worker.deleteLater)
+        self._thread.finished.connect(self._thread.deleteLater)
 
-        self.main_window.header_results = self.header_results
+        self._thread.start()
+
+    def _cleanup_thread(self):
+        if self._thread and self._thread.isRunning():
+            if self._worker:
+                self._worker.cancel()
+            self._thread.quit()
+            self._thread.wait(2000)
+
+    def _on_progress(self, current, total):
+        self.progress_bar.setValue(current)
+        QApplication.processEvents()
+
+    def _on_status(self, msg):
+        self.status_label.setText(msg)
+        QApplication.processEvents()
+
+    def _on_file_result(self, file_path, result):
+        best_row = result.get('suggested_row', -1)
+        confidence = result.get('confidence', 0.0)
+        self.header_results[file_path] = result
+        self._add_header_card(file_path, best_row, confidence, result)
+
+    def _on_file_error(self, file_path, error_msg):
+        self.status_label.setText(f"Error en {os.path.basename(file_path)}: {error_msg}")
+
+    def _on_finished(self, results):
+        self.progress_bar.setVisible(False)
+        self.status_label.setText("Detección de cabeceras completada.")
+        self.auto_all_btn.setEnabled(True)
+        self.same_row_btn.setEnabled(True)
+        self.main_window.header_results = results
 
     def _add_header_card(self, file_path, suggested_row, confidence, result):
         card = QGroupBox(os.path.basename(file_path))
         card_layout = QVBoxLayout(card)
+        card_layout.setSpacing(8)
 
         info_layout = QHBoxLayout()
 
@@ -103,14 +159,13 @@ class HeaderSelectionPage(QWidget):
 
         info_label = QLabel(
             f"Fila sugerida: <b>{suggested_row + 1}</b> "
-            f"(0-indexed: {suggested_row}) | "
-            f"Confianza: <span style='color:{confidence_color};"
-            f"font-weight:bold'>{confidence:.0f}%</span>"
+            f"| Confianza: <span style='color:{confidence_color};font-weight:bold'>"
+            f"{confidence:.0f}%</span>"
         )
         info_layout.addWidget(info_label)
         info_layout.addStretch()
 
-        info_layout.addWidget(QLabel("Fila manual:"))
+        info_layout.addWidget(QLabel("Fila:"))
         spin = QSpinBox()
         spin.setMinimum(0)
         spin.setMaximum(50)
@@ -122,27 +177,36 @@ class HeaderSelectionPage(QWidget):
 
         card_layout.addLayout(info_layout)
 
-        preview = QTableWidget()
         headers = result.get('preview_headers', [])
         data = result.get('preview_data', [])
 
         if headers:
+            preview = QTableWidget()
             preview.setColumnCount(len(headers))
             preview.setHorizontalHeaderLabels([str(h) for h in headers])
 
-            for r, row_data in enumerate(data[:5]):
-                preview.insertRow(r)
-                for c, val in enumerate(row_data[:len(headers)]):
+            display_rows = min(len(data), 5)
+            preview.setRowCount(display_rows)
+            for r in range(display_rows):
+                row_data = data[r] if r < len(data) else []
+                for c in range(len(headers)):
+                    val = row_data[c] if c < len(row_data) else ""
                     cell_text = str(val) if val is not None else ""
                     preview.setItem(r, c, QTableWidgetItem(cell_text))
 
-            preview.horizontalHeader().setSectionResizeMode(
-                QHeaderView.ResizeMode.ResizeToContents
-            )
-            preview.setMaximumHeight(150)
+            header = preview.horizontalHeader()
+            header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            header.setMinimumSectionSize(80)
 
-        card_layout.addWidget(preview)
-        self.header_info_layout.addWidget(card)
+            row_height = preview.rowHeight(0) if display_rows > 0 else 28
+            header_height = header.height()
+            total_height = header_height + (display_rows * row_height) + 4
+            preview.setFixedHeight(min(total_height + 10, 200))
+            preview.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+            card_layout.addWidget(preview)
+
+        self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
 
     def _manual_header_override(self, file_path, row):
         if file_path in self.header_results:
@@ -158,9 +222,10 @@ class HeaderSelectionPage(QWidget):
             for file_path in self.header_results:
                 self.header_results[file_path]['manual_row'] = row - 1
                 self.header_results[file_path]['user_modified'] = True
+            self._detect_headers()
 
-    def _clear_header_info(self):
-        while self.header_info_layout.count():
-            item = self.header_info_layout.takeAt(0)
+    def _clear_cards(self):
+        while self.cards_layout.count() > 1:
+            item = self.cards_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()

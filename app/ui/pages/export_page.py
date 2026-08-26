@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 
 from PySide6.QtWidgets import (
@@ -6,9 +7,10 @@ from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QProgressBar, QFrame, QTextEdit,
     QApplication
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QThread
 
 from app.core.merge_engine import MergeEngine
+from app.core.export_worker import ExportWorker
 from app.models.export_model import ExportConfig
 
 
@@ -29,6 +31,8 @@ class ExportPage(QWidget):
             include_report=True,
             save_profile=False
         )
+        self._thread = None
+        self._worker = None
         self._setup_ui()
 
     def on_activate(self):
@@ -150,6 +154,12 @@ class ExportPage(QWidget):
         self.export_btn.clicked.connect(self._execute_export)
         layout.addWidget(self.export_btn)
 
+        self.cancel_btn = QPushButton("\u274C  Cancelar")
+        self.cancel_btn.setObjectName("dangerBtn")
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self._cancel_export)
+        layout.addWidget(self.cancel_btn)
+
         # Simulate button
         self.simulate_btn = QPushButton("\U0001F50D  Simular (100 primeras filas)")
         self.simulate_btn.setObjectName("secondaryBtn")
@@ -174,6 +184,32 @@ class ExportPage(QWidget):
         mode_map = {1: "complete", 2: "conservative", 3: "vertical"}
         self.export_config.merge_mode = mode_map.get(self.mode_group.id(button), "complete")
 
+    def _build_dataframe_list(self):
+        """Build df list in the same order as the sheet selections."""
+        dataframes = getattr(self.main_window, 'dataframes', {})
+        sheet_selections = getattr(self.main_window, 'sheet_selections', {})
+
+        if not dataframes:
+            return []
+
+        ordered = []
+        seen = set()
+        # Preserve the order files were selected in the sheet selection step
+        for file_path in sheet_selections.keys():
+            for key in sorted(dataframes.keys()):
+                if key[0] == file_path and key not in seen:
+                    ordered.append(key)
+                    seen.add(key)
+                    break
+
+        # Any remaining dataframes not present in sheet_selections
+        for key in dataframes.keys():
+            if key not in seen:
+                ordered.append(key)
+                seen.add(key)
+
+        return [(key[0], key[1], dataframes[key]) for key in ordered]
+
     def _execute_export(self):
         if not self.export_config.output_path:
             self.status_text.setVisible(True)
@@ -185,68 +221,95 @@ class ExportPage(QWidget):
         self.status_text.setVisible(True)
         self.status_text.clear()
         self.export_btn.setEnabled(False)
+        self.simulate_btn.setEnabled(False)
 
-        try:
-            dataframes = getattr(self.main_window, 'dataframes', {})
-            mappings = getattr(self.main_window, 'column_mappings', [])
+        dataframes = getattr(self.main_window, 'dataframes', {})
+        mappings = getattr(self.main_window, 'column_mappings', [])
 
-            if not dataframes:
-                self.status_text.setPlainText("No hay datos para fusionar.")
-                return
-
-            df_list = list(dataframes.values())
-
-            self.status_text.append("Iniciando fusión...")
-            self.progress_bar.setValue(20)
-            QApplication.processEvents()
-
-            mode = self.export_config.merge_mode
-
-            if mode == "complete":
-                result_df = self.engine.merge_complete(
-                    df_list, mappings,
-                    add_audit_columns=self.export_config.add_audit_columns
-                )
-            elif mode == "conservative":
-                result_df = self.engine.merge_conservative(
-                    df_list, mappings,
-                    add_audit_columns=self.export_config.add_audit_columns
-                )
-            else:
-                result_df = self.engine.merge_vertical(
-                    df_list, mappings,
-                    add_audit_columns=self.export_config.add_audit_columns
-                )
-
-            self.progress_bar.setValue(60)
-            self.status_text.append(
-                f"Fusión completada: {len(result_df)} filas, {len(result_df.columns)} columnas"
-            )
-            QApplication.processEvents()
-
-            output_path = self.export_config.output_path
-
-            if self.export_config.format == "xlsx":
-                self.engine.export_to_excel(result_df, output_path)
-            else:
-                self.engine.export_to_csv(result_df, output_path)
-
-            self.progress_bar.setValue(100)
-            self.status_text.append(f"\u2705 Archivo exportado: {output_path}")
-
-            self.main_window.merge_result = self.engine.get_merge_stats(result_df, df_list)
-            self.main_window.result_df = result_df
-            self.main_window.output_path = output_path
-
-            self.export_complete.emit(output_path)
-
-        except Exception as e:
-            self.status_text.append(f"\u274C Error: {e}")
-            import traceback
-            self.status_text.append(traceback.format_exc())
-
-        finally:
+        if not dataframes:
+            self.status_text.setPlainText("No hay datos para fusionar.")
             self.export_btn.setEnabled(True)
+            self.simulate_btn.setEnabled(True)
+            return
+
+        df_info = self._build_dataframe_list()
+        if not df_info:
+            self.status_text.setPlainText("No hay datos para fusionar.")
+            self.export_btn.setEnabled(True)
+            self.simulate_btn.setEnabled(True)
+            return
+
+        self._cleanup_thread()
+
+        self.cancel_btn.setVisible(True)
+        self.status_text.append("Iniciando fusión...")
+        QApplication.processEvents()
+
+        self._thread = QThread()
+        self._worker = ExportWorker(
+            dataframes_info=df_info,
+            mappings=mappings,
+            mode=self.export_config.merge_mode,
+            add_audit_columns=self.export_config.add_audit_columns,
+            output_path=self.export_config.output_path,
+            output_format=self.export_config.format,
+        )
+        self._worker.moveToThread(self._thread)
+
+        self._worker.progress.connect(self._on_progress)
+        self._worker.status.connect(self._on_status)
+        self._worker.finished.connect(self._on_export_finished)
+        self._worker.error_occurred.connect(self._on_export_error)
+
+        self._thread.started.connect(self._worker.run)
+        self._worker.finished.connect(self._thread.quit)
+        self._worker.finished.connect(self._worker.deleteLater)
+        self._thread.finished.connect(self._thread.deleteLater)
+
+        self._thread.start()
+
+    def _cancel_export(self):
+        if self._worker:
+            self._worker.cancel()
+            self.status_text.append("Cancelando...")
+            self.cancel_btn.setEnabled(False)
+
+    def _cleanup_thread(self):
+        if self._thread and self._thread.isRunning():
+            if self._worker:
+                self._worker.cancel()
+            self._thread.quit()
+            self._thread.wait(2000)
+
+    def _on_progress(self, value, total):
+        self.progress_bar.setValue(value)
+        QApplication.processEvents()
+
+    def _on_status(self, msg):
+        self.status_text.append(msg)
+        QApplication.processEvents()
+
+    def _on_export_finished(self, result, output_path, result_df):
+        self.progress_bar.setValue(100)
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.setEnabled(True)
+
+        self.main_window.merge_result = result
+        self.main_window.result_df = result_df
+        self.main_window.output_path = output_path
+
+        self.status_text.append(f"\u2705 Archivo exportado: {output_path}")
+        self.export_complete.emit(output_path)
+
+        self.export_btn.setEnabled(True)
+        self.simulate_btn.setEnabled(True)
+
+    def _on_export_error(self, error_msg):
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.setEnabled(True)
+        self.status_text.append(f"\u274C Error: {error_msg}")
+        self.export_btn.setEnabled(True)
+        self.simulate_btn.setEnabled(True)
 
     def _simulate_merge(self):
         dataframes = getattr(self.main_window, 'dataframes', {})
@@ -255,7 +318,11 @@ class ExportPage(QWidget):
         if not dataframes:
             return
 
-        df_list = list(dataframes.values())
+        df_info = self._build_dataframe_list()
+        df_list = [info[2] for info in df_info]
+        for file_path, sheet_name, df in df_info:
+            df.attrs["source_file"] = os.path.basename(file_path)
+            df.attrs["source_sheet"] = sheet_name
         sample_df = self.engine.simulate_merge(df_list, mappings, self.export_config.merge_mode)
 
         from PySide6.QtWidgets import QDialog, QVBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView

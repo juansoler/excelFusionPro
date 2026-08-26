@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QApplication
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QColor
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QColor, QFont
 import os
 
 from app.core.file_scanner import FileScanner
@@ -222,15 +222,15 @@ class FileSelectionPage(QWidget):
 
         remove_btn = QPushButton("Quitar")
         remove_btn.setObjectName("dangerBtn")
-        remove_btn.setFixedSize(60, 24)
-        remove_btn.setStyleSheet("font-size: 11px;")
+        remove_btn.setFixedSize(60, 26)
+        remove_btn.setFont(QFont(remove_btn.font().family(), 10))
         remove_btn.clicked.connect(lambda checked, p=fi.path: self._remove_file(p))
         actions_layout.addWidget(remove_btn)
 
         open_btn = QPushButton("Abrir")
         open_btn.setObjectName("secondaryBtn")
-        open_btn.setFixedSize(50, 24)
-        open_btn.setStyleSheet("font-size: 11px;")
+        open_btn.setFixedSize(50, 26)
+        open_btn.setFont(QFont(open_btn.font().family(), 10))
         open_btn.clicked.connect(
             lambda checked, p=fi.path: os.startfile(os.path.dirname(p))
         )

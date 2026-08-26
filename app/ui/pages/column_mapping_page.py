@@ -2,15 +2,12 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QLineEdit, QFrame, QGroupBox, QScrollArea, QAbstractItemView,
-    QSplitter
+    QSplitter, QProgressBar, QApplication
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QFont
 import os
 
-from app.core.column_matcher import ColumnMatcher
-from app.core.column_normalizer import ColumnNormalizer
-from app.core.decision_engine import DecisionEngine
 from app.models.column_model import ColumnMapping
 from app.config.constants import *
 
@@ -23,18 +20,105 @@ class ColumnMappingPage(QWidget):
     def __init__(self, main_window):
         super().__init__()
         self.main_window = main_window
-        self.normalizer = ColumnNormalizer()
-        self.matcher = ColumnMatcher(self.normalizer)
-        self.decision_engine = DecisionEngine()
         self.mappings = []
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._poll_for_data)
+        self._poll_count = 0
         self._setup_ui()
 
     def on_activate(self):
+        analyses = getattr(self.main_window, 'analyses', None)
+        ready = getattr(self.main_window, 'preprocessing_ready', False)
+        mappings = getattr(self.main_window, 'column_mappings', None)
+
+        if analyses and mappings:
+            self._stop_waiting()
+            self.main_window.set_page_info(
+                "Mapeo de columnas",
+                "Revise c\u00f3mo se unir\u00e1n las columnas de cada archivo"
+            )
+            self._load_mappings()
+            self.main_window.set_next_enabled(True)
+        elif ready and not analyses:
+            self._stop_waiting()
+            self.main_window.set_page_info(
+                "Mapeo de columnas",
+                "Error en el preprocesado"
+            )
+            self.waiting_label.setText(
+                "\u274C  El preprocesado termin\u00f3 pero no hay datos.\n"
+                "Vuelva al paso 2 y seleccione las hojas."
+            )
+            self.waiting_label.setStyleSheet(
+                "color: #e74c3c; font-size: 14px; padding: 20px;"
+            )
+            self.waiting_label.setVisible(True)
+            self.waiting_progress.setVisible(False)
+            self.main_window.set_next_enabled(False)
+        else:
+            self._show_waiting()
+            self._poll_count = 0
+            self._poll_timer.start(500)
+
+    def _poll_for_data(self):
+        self._poll_count += 1
+        analyses = getattr(self.main_window, 'analyses', None)
+        ready = getattr(self.main_window, 'preprocessing_ready', False)
+        mappings = getattr(self.main_window, 'column_mappings', None)
+
+        if analyses and mappings:
+            self._poll_timer.stop()
+            self._stop_waiting()
+            self.main_window.set_page_info(
+                "Mapeo de columnas",
+                "Revise c\u00f3mo se unir\u00e1n las columnas de cada archivo"
+            )
+            self._load_mappings()
+            self.main_window.set_next_enabled(True)
+        elif ready and self._poll_count > 2:
+            self._poll_timer.stop()
+            self._stop_waiting()
+            self.waiting_label.setText(
+                "\u274C  No se pudieron procesar los archivos.\n"
+                "Vuelva al paso 2 y verifique la selecci\u00f3n de hojas."
+            )
+            self.waiting_label.setStyleSheet(
+                "color: #e74c3c; font-size: 14px; padding: 20px;"
+            )
+            self.waiting_label.setVisible(True)
+            self.waiting_progress.setVisible(False)
+        elif self._poll_count > 60:
+            self._poll_timer.stop()
+            self._stop_waiting()
+            self.waiting_label.setText(
+                "\u23F0  Tiempo de espera agotado.\n"
+                "Vuelva al paso 4 y verifique el preprocesado."
+            )
+            self.waiting_label.setStyleSheet(
+                "color: #f39c12; font-size: 14px; padding: 20px;"
+            )
+            self.waiting_label.setVisible(True)
+            self.waiting_progress.setVisible(False)
+
+    def _show_waiting(self):
         self.main_window.set_page_info(
             "Mapeo de columnas",
-            "Revise cómo se unirán las columnas de cada archivo. Modifique lo necesario."
+            "Esperando a que terminen el preprocesado y la compatibilidad..."
         )
-        self._load_mappings()
+        self.waiting_label.setText(
+            "\u23F3  Esperando a que terminen el preprocesado y el an\u00e1lisis de compatibilidad..."
+        )
+        self.waiting_label.setStyleSheet(
+            "color: #7f8c8d; font-size: 14px; padding: 20px;"
+        )
+        self.waiting_label.setVisible(True)
+        self.waiting_progress.setVisible(True)
+        self.main_window.set_next_enabled(False)
+
+    def _stop_waiting(self):
+        self._poll_timer.stop()
+        self.waiting_label.setVisible(False)
+        self.waiting_progress.setVisible(False)
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -77,6 +161,22 @@ class ColumnMappingPage(QWidget):
         recipes_layout.addWidget(self.search_input)
 
         layout.addLayout(recipes_layout)
+
+        # Waiting indicator
+        self.waiting_progress = QProgressBar()
+        self.waiting_progress.setMaximum(0)
+        self.waiting_progress.setVisible(False)
+        layout.addWidget(self.waiting_progress)
+
+        self.waiting_label = QLabel(
+            "\u23F3  Esperando a que termine el preprocesado de archivos..."
+        )
+        self.waiting_label.setStyleSheet(
+            "color: #7f8c8d; font-size: 14px; padding: 20px;"
+        )
+        self.waiting_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.waiting_label.setVisible(False)
+        layout.addWidget(self.waiting_label)
 
         # Stats bar
         stats_layout = QHBoxLayout()
@@ -133,16 +233,6 @@ class ColumnMappingPage(QWidget):
         self.mappings = []
 
         saved_mappings = getattr(self.main_window, 'column_mappings', None)
-        analyses = getattr(self.main_window, 'analyses', {})
-
-        if not saved_mappings and analyses:
-            all_columns = {}
-            for (file_path, sheet_name), analysis in analyses.items():
-                file_name = os.path.basename(file_path)
-                cols = analysis.get('columns', [])
-                all_columns[file_name] = cols
-
-            saved_mappings = self.matcher.match_all_to_all(all_columns)
 
         if not saved_mappings:
             return
@@ -157,6 +247,31 @@ class ColumnMappingPage(QWidget):
     def _add_mapping_row(self, mapping: ColumnMapping):
         row = self.mapping_table.rowCount()
         self.mapping_table.insertRow(row)
+        self.mapping_table.setRowHeight(row, 32)
+
+        combo_style = (
+            "QComboBox { "
+            "  color: #2c3e50; "
+            "  background-color: white; "
+            "  border: 1px solid #dfe6e9; "
+            "  border-radius: 3px; "
+            "  padding: 2px 6px; "
+            "  font-size: 12px; "
+            "} "
+            "QComboBox:hover { border-color: #3498db; } "
+            "QComboBox QAbstractItemView { "
+            "  color: #2c3e50; "
+            "  background-color: white; "
+            "  selection-background-color: #3498db; "
+            "  selection-color: white; "
+            "} "
+            "QComboBox::drop-down { "
+            "  subcontrol-origin: padding; "
+            "  subcontrol-position: top right; "
+            "  width: 16px; "
+            "  border-left: 1px solid #dfe6e9; "
+            "}"
+        )
 
         # File
         self.mapping_table.setItem(row, 0, QTableWidgetItem(mapping.source_file))
@@ -169,10 +284,14 @@ class ColumnMappingPage(QWidget):
         target_combo.setEditable(True)
         target_combo.addItem(mapping.target_column)
         target_combo.setCurrentText(mapping.target_column)
+        target_combo.setStyleSheet(combo_style)
+        target_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         target_combo.currentTextChanged.connect(
             lambda text, m=mapping: setattr(m, 'target_column', text)
         )
         self.mapping_table.setCellWidget(row, 2, target_combo)
+        # Force the combo to fill the cell width
+        target_combo.resize(self.mapping_table.columnWidth(2) - 4, 28)
 
         # Type
         type_item = QTableWidgetItem(mapping.match_type or "text")
@@ -203,6 +322,7 @@ class ColumnMappingPage(QWidget):
             "Mantener", "Eliminar", "Renombrar",
             "Fusionar con...", "Crear nueva"
         ])
+        action_combo.setStyleSheet(combo_style)
 
         action_map = {
             "keep": "Mantener",
@@ -218,6 +338,7 @@ class ColumnMappingPage(QWidget):
             lambda text, m=mapping: self._on_action_changed(m, text)
         )
         self.mapping_table.setCellWidget(row, 5, action_combo)
+        action_combo.resize(self.mapping_table.columnWidth(5) - 4, 28)
 
         # Status check
         status_label = QLabel("\u2705" if mapping.accepted else "\u23F3")
@@ -227,7 +348,8 @@ class ColumnMappingPage(QWidget):
         # Sample preview button
         preview_btn = QPushButton("Ver datos")
         preview_btn.setObjectName("secondaryBtn")
-        preview_btn.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        preview_btn.setFont(QFont(preview_btn.font().family(), 10))
+        preview_btn.setFixedHeight(24)
         preview_btn.clicked.connect(lambda checked, m=mapping: self._show_preview(m))
         self.mapping_table.setCellWidget(row, 7, preview_btn)
 

@@ -214,6 +214,7 @@ class ExcelReader:
         df = pd.DataFrame(rows, columns=unique_cols)
         # Replace empty strings with NaN
         df = df.replace(r'^\s*$', np.nan, regex=True)
+        df = df.infer_objects(copy=False)
         # Convert xlrd date numbers to datetime
         for col in df.columns:
             df[col] = df[col].apply(

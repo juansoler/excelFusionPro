@@ -225,6 +225,22 @@ QSpinBox {
     border: 1px solid #dfe6e9;
     border-radius: 4px;
     background-color: white;
+    color: #2c3e50;
+}
+
+QComboBox QAbstractItemView {
+    color: #2c3e50;
+    background-color: white;
+    selection-background-color: #3498db;
+    selection-color: white;
+    border: 1px solid #dfe6e9;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 20px;
+    border-left: 1px solid #dfe6e9;
 }
 
 QLineEdit:focus,

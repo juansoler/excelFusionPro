@@ -3,40 +3,148 @@ import os
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
-    QTabWidget,
+    QTabWidget, QProgressBar
 )
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QTimer, QThread
 
-from app.core.column_normalizer import ColumnNormalizer
-from app.core.column_matcher import ColumnMatcher
-from app.core.schema_analyzer import SchemaAnalyzer
+from app.core.compatibility_worker import CompatibilityWorker
 
 
 class CompatibilityReportPage(QWidget):
-    """Page 5: Compatibility report with traffic light system."""
+    """Page 5: Compatibility report with traffic lights."""
 
     def __init__(self, main_window):
         super().__init__()
         self.main_window = main_window
-        self.normalizer = ColumnNormalizer()
-        self.matcher = ColumnMatcher(self.normalizer)
-        self.analyzer = SchemaAnalyzer()
         self.compatibility_result = None
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._poll_for_data)
+        self._poll_count = 0
+        self._thread = None
+        self._worker = None
         self._setup_ui()
 
     def on_activate(self):
+        self._run_or_wait()
+
+    def _run_or_wait(self):
+        """Check if data is available; if not, start polling."""
+        analyses = getattr(self.main_window, 'analyses', None)
+        ready = getattr(self.main_window, 'preprocessing_ready', False)
+
+        if analyses:
+            # Data is ready
+            self._stop_waiting()
+            self.main_window.set_page_info(
+                "Informe de compatibilidad",
+                "An\u00e1lisis de compatibilidad entre archivos"
+            )
+            self.main_window.set_next_enabled(False)
+            self._run_compatibility_check()
+        elif ready:
+            # Preprocessing finished but data is empty → error
+            self._stop_waiting()
+            self.main_window.set_page_info(
+                "Informe de compatibilidad",
+                "Error en el preprocesado"
+            )
+            self.waiting_label.setText(
+                "\u274C  El preprocesado termin\u00f3 pero no hay datos.\n"
+                "Vuelva al paso 2 y seleccione las hojas."
+            )
+            self.waiting_label.setStyleSheet(
+                "color: #e74c3c; font-size: 14px; padding: 20px;"
+            )
+            self.waiting_label.setVisible(True)
+            self.progress_bar.setVisible(False)
+            self.main_window.set_next_enabled(False)
+        else:
+            # Still waiting — start polling
+            self._show_waiting()
+            self._poll_count = 0
+            self._poll_timer.start(500)
+
+    def _poll_for_data(self):
+        """Periodically check if data arrived."""
+        self._poll_count += 1
+        analyses = getattr(self.main_window, 'analyses', None)
+        ready = getattr(self.main_window, 'preprocessing_ready', False)
+
+        if analyses:
+            self._poll_timer.stop()
+            self._stop_waiting()
+            self.main_window.set_page_info(
+                "Informe de compatibilidad",
+                "An\u00e1lisis de compatibilidad entre archivos"
+            )
+            self.main_window.set_next_enabled(False)
+            self._run_compatibility_check()
+        elif ready and self._poll_count > 2:
+            self._poll_timer.stop()
+            self._stop_waiting()
+            self.waiting_label.setText(
+                "\u274C  No se pudieron procesar los archivos.\n"
+                "Vuelva al paso 2 y verifique la selecci\u00f3n de hojas."
+            )
+            self.waiting_label.setStyleSheet(
+                "color: #e74c3c; font-size: 14px; padding: 20px;"
+            )
+            self.waiting_label.setVisible(True)
+            self.progress_bar.setVisible(False)
+        elif self._poll_count > 60:
+            # Timeout after 30 seconds
+            self._poll_timer.stop()
+            self._stop_waiting()
+            self.waiting_label.setText(
+                "\u23F0  Tiempo de espera agotado.\n"
+                "Vuelva al paso 4 y verifique el preprocesado."
+            )
+            self.waiting_label.setStyleSheet(
+                "color: #f39c12; font-size: 14px; padding: 20px;"
+            )
+            self.waiting_label.setVisible(True)
+            self.progress_bar.setVisible(False)
+
+    def _show_waiting(self):
         self.main_window.set_page_info(
             "Informe de compatibilidad",
-            "Análisis de compatibilidad entre archivos"
+            "Esperando a que termine el preprocesado..."
         )
-        self._run_compatibility_check()
+        self.waiting_label.setText(
+            "\u23F3  Esperando a que termine el preprocesado de archivos..."
+        )
+        self.waiting_label.setStyleSheet(
+            "color: #7f8c8d; font-size: 14px; padding: 20px;"
+        )
+        self.waiting_label.setVisible(True)
+        self.progress_bar.setVisible(True)
+        self.main_window.set_next_enabled(False)
+
+    def _stop_waiting(self):
+        self._poll_timer.stop()
+        self.waiting_label.setVisible(False)
+        self.progress_bar.setVisible(False)
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 20, 30, 20)
         layout.setSpacing(15)
 
+        # Waiting indicator
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setMaximum(0)
+        self.progress_bar.setVisible(False)
+        layout.addWidget(self.progress_bar)
+
+        self.waiting_label = QLabel("")
+        self.waiting_label.setStyleSheet(
+            "color: #7f8c8d; font-size: 14px; padding: 20px;"
+        )
+        self.waiting_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.waiting_label.setVisible(False)
+        layout.addWidget(self.waiting_label)
+
+        # Traffic lights
         lights_layout = QHBoxLayout()
 
         self.green_card = self._make_traffic_card(
@@ -54,6 +162,7 @@ class CompatibilityReportPage(QWidget):
         lights_layout.addWidget(self.red_card)
         layout.addLayout(lights_layout)
 
+        # Overall status
         self.overall_status = QLabel("")
         self.overall_status.setStyleSheet(
             "font-size: 16px; font-weight: bold; padding: 10px;"
@@ -61,6 +170,7 @@ class CompatibilityReportPage(QWidget):
         self.overall_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.overall_status)
 
+        # Detailed report tabs
         self.report_tabs = QTabWidget()
 
         self.common_cols_table = QTableWidget()
@@ -114,19 +224,44 @@ class CompatibilityReportPage(QWidget):
         if not analyses:
             return
 
-        all_columns = {}
-        for (file_path, sheet_name), analysis in analyses.items():
-            file_name = os.path.basename(file_path)
-            cols = analysis.get('columns', [])
-            if file_name not in all_columns:
-                all_columns[file_name] = cols
-            else:
-                all_columns[file_name].extend(cols)
+        self._cleanup_thread()
 
-        mappings = self.matcher.match_all_to_all(all_columns)
-        report = self.analyzer.generate_compatibility_report(
-            analyses, self.matcher
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setMaximum(0)
+        self.waiting_label.setVisible(True)
+        self.waiting_label.setText(
+            "\u23F3  Calculando compatibilidad entre archivos..."
         )
+        self.waiting_label.setStyleSheet(
+            "color: #7f8c8d; font-size: 14px; padding: 20px;"
+        )
+
+        self._thread = QThread()
+        self._worker = CompatibilityWorker(analyses)
+        self._worker.moveToThread(self._thread)
+
+        self._worker.finished.connect(self._on_check_finished)
+        self._worker.error_occurred.connect(self._on_check_error)
+
+        self._thread.started.connect(self._worker.run)
+        self._worker.finished.connect(self._thread.quit)
+        self._worker.finished.connect(self._worker.deleteLater)
+        self._thread.finished.connect(self._thread.deleteLater)
+
+        self._thread.start()
+
+    def _cleanup_thread(self):
+        if self._thread and self._thread.isRunning():
+            if self._worker:
+                self._worker.cancel()
+            self._thread.quit()
+            self._thread.wait(2000)
+
+    def _on_check_finished(self, mappings, report, all_columns):
+        self.progress_bar.setVisible(False)
+        self._stop_waiting()
+        self.waiting_label.setText("")
+
         self.compatibility_result = report
 
         self._update_traffic_lights(report)
@@ -134,6 +269,18 @@ class CompatibilityReportPage(QWidget):
 
         self.main_window.column_mappings = mappings
         self.main_window.compatibility_result = report
+        self.main_window.set_next_enabled(True)
+
+    def _on_check_error(self, error_msg):
+        self.progress_bar.setVisible(False)
+        self._stop_waiting()
+        self.waiting_label.setText(
+            f"\u274C  Error calculando compatibilidad:\n{error_msg}"
+        )
+        self.waiting_label.setStyleSheet(
+            "color: #e74c3c; font-size: 14px; padding: 20px;"
+        )
+        self.main_window.set_next_enabled(False)
 
     def _update_traffic_lights(self, report):
         files_ready = len(report.get('files_ready', []))
@@ -149,8 +296,7 @@ class CompatibilityReportPage(QWidget):
                 f"\u26A0 Hay {files_blocked} archivo(s) con problemas bloqueantes"
             )
             self.overall_status.setStyleSheet(
-                "font-size: 16px; font-weight: bold; padding: 10px;"
-                " color: #e74c3c;"
+                "font-size: 16px; font-weight: bold; padding: 10px; color: #e74c3c;"
             )
         elif files_warning > 0:
             self.overall_status.setText(
@@ -158,16 +304,14 @@ class CompatibilityReportPage(QWidget):
                 f"({files_warning} con advertencias)"
             )
             self.overall_status.setStyleSheet(
-                "font-size: 16px; font-weight: bold; padding: 10px;"
-                " color: #f39c12;"
+                "font-size: 16px; font-weight: bold; padding: 10px; color: #f39c12;"
             )
         else:
             self.overall_status.setText(
                 "\u2705 Todos los archivos son compatibles"
             )
             self.overall_status.setStyleSheet(
-                "font-size: 16px; font-weight: bold; padding: 10px;"
-                " color: #27ae60;"
+                "font-size: 16px; font-weight: bold; padding: 10px; color: #27ae60;"
             )
 
     def _update_tables(self, report, all_columns, mappings):
@@ -179,7 +323,10 @@ class CompatibilityReportPage(QWidget):
             self.common_cols_table.setItem(row, 0, QTableWidgetItem(col))
             count = sum(
                 1 for cols in all_columns.values()
-                if any(c.normalized_name == col for c in cols)
+                if any(
+                    c.normalized_name == col
+                    for c in (cols if isinstance(cols, list) else [])
+                )
             )
             self.common_cols_table.setItem(
                 row, 2, QTableWidgetItem(f"{count} archivos")

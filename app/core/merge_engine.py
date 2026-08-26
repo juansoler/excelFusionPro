@@ -66,9 +66,9 @@ class MergeEngine:
         unique_cols = list(dict.fromkeys(all_cols_ordered))
         expanded = []
         for df in aligned:
-            for col in unique_cols:
-                if col not in df.columns:
-                    df[col] = np.nan
+            missing = [c for c in unique_cols if c not in df.columns]
+            if missing:
+                df = df.reindex(columns=df.columns.tolist() + missing)
             df = df[unique_cols]
             expanded.append(df)
         result = pd.concat(expanded, ignore_index=True)
@@ -350,10 +350,11 @@ class MergeEngine:
                     "valign": "vcenter",
                 })
                 for col_idx, col_name in enumerate(df.columns):
-                    max_len = max(
-                        len(str(col_name)) * 1.2,
-                        df[col_name].astype(str).str.len().max() * 1.1 if len(df) > 0 else 10,
-                    )
+                    max_len = len(str(col_name)) * 1.2
+                    if len(df) > 0:
+                        sample = df[col_name].dropna().head(500)
+                        if len(sample) > 0:
+                            max_len = max(max_len, sample.astype(str).str.len().max() * 1.1)
                     max_len = min(max_len, 60)
                     max_len = max(max_len, 8)
                     worksheet.set_column(col_idx, col_idx, max_len)
@@ -383,26 +384,16 @@ class MergeEngine:
             mappings_by_file[f].append(cm)
         target_cols = self._get_target_columns(column_mappings)
         aligned = []
-        file_counter: dict[str, int] = {}
         for df in dataframes:
             df_copy = df.copy()
             file_name = getattr(df, "attrs", {}).get("source_file", "")
             if not file_name and hasattr(df, "source_file"):
                 file_name = getattr(df, "source_file", "")
-            if not file_name:
-                for fname in mappings_by_file:
-                    cnt = file_counter.get(fname, 0)
-                    if cnt < 1:
-                        file_name = fname
-                        break
-            file_counter[file_name] = file_counter.get(file_name, 0) + 1
             file_mappings = mappings_by_file.get(file_name, [])
+            if not file_mappings:
+                file_mappings = mappings_by_file.get("", [])
             if file_mappings:
                 df_copy = self._rename_df_columns(df_copy, file_mappings, file_name)
-            else:
-                file_mappings = mappings_by_file.get("", [])
-                if file_mappings:
-                    df_copy = self._rename_df_columns(df_copy, file_mappings, "")
             df_aligned = self._reindex_to_target(df_copy, target_cols)
             aligned.append(df_aligned)
         return aligned
@@ -480,9 +471,9 @@ class MergeEngine:
             return df
         unique_cols = list(dict.fromkeys(target_cols))
         result = df.copy()
-        for col in unique_cols:
-            if col not in result.columns:
-                result[col] = np.nan
+        missing = [c for c in unique_cols if c not in result.columns]
+        if missing:
+            result = result.reindex(columns=result.columns.tolist() + missing)
         extra_cols = [c for c in result.columns if c not in unique_cols]
         if extra_cols:
             result = result.drop(columns=extra_cols)

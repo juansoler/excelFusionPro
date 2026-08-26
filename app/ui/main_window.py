@@ -147,6 +147,14 @@ class MainWindow(QMainWindow):
         self.pages_stack.addWidget(self.compat_page)
         self.pages_stack.addWidget(self.mapping_page)
         self.pages_stack.addWidget(self.validation_page)
+
+        # Flags for async operations
+        self.preprocessing_ready = False
+        self.validation_ready = False
+
+        # Connect preprocessing/validation done signals to downstream pages
+        self.preprocess_page.preprocessing_done.connect(self._on_preprocessing_done)
+        self.validation_page.validation_complete.connect(self._on_validation_done)
         self.pages_stack.addWidget(self.export_page)
         self.pages_stack.addWidget(self.summary_page)
 
@@ -249,6 +257,27 @@ class MainWindow(QMainWindow):
         """Go to next step."""
         if self.current_step < len(self.STEPS) - 1:
             self.go_to_step(self.current_step + 1)
+
+    def set_next_enabled(self, enabled: bool):
+        """Enable or disable the Next button (used by pages during async work)."""
+        self.next_btn.setEnabled(enabled)
+        if not enabled:
+            self.next_btn.setText("Procesando...")
+        else:
+            self.next_btn.setText("Siguiente  \u25B6")
+
+    def _on_preprocessing_done(self):
+        """Called when preprocessing finishes. Refreshes downstream pages if active."""
+        self.preprocessing_ready = True
+        current = self.pages_stack.currentWidget()
+        if current is self.compat_page:
+            self.compat_page._run_or_wait()
+        elif current is self.mapping_page:
+            self.mapping_page.on_activate()
+
+    def _on_validation_done(self):
+        """Called when validation finishes. Re-enables Next."""
+        self.set_next_enabled(True)
 
     def go_back(self):
         """Go to previous step."""

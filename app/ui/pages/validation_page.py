@@ -21,12 +21,15 @@ class ValidationPage(QWidget):
     STATUS_EXCLUDED = ("\u274C", "Excluida", "#e74c3c")
     STATUS_IGNORED = ("\u23F8", "Ignorada", "#f39c12")
 
+    MAX_VISIBLE_ERRORS = 5000
+
     def __init__(self, main_window):
         super().__init__()
         self.main_window = main_window
         self.validation_errors = []
         self._row_to_idx = {}
         self._rebuilding = False
+        self._resolved_count = 0
         self._thread = None
         self._worker = None
         self._data_hash = None
@@ -170,6 +173,7 @@ class ValidationPage(QWidget):
         self.errors_table.setColumnWidth(5, 120)
         self.errors_table.setColumnWidth(6, 55)
         self.errors_table.setColumnWidth(7, 110)
+        self.errors_table.itemChanged.connect(self._on_item_changed)
 
         layout.addWidget(self.errors_table, 1)
 
@@ -355,48 +359,68 @@ class ValidationPage(QWidget):
 
     def _rebuild_table(self):
         self._rebuilding = True
+        self.errors_table.setSortingEnabled(False)
+        self.errors_table.setUpdatesEnabled(False)
+
+        errors = self.validation_errors
+        n = len(errors)
+        visible_n = min(n, self.MAX_VISIBLE_ERRORS)
+
         self.errors_table.setRowCount(0)
+        self.errors_table.setRowCount(visible_n)
         self._row_to_idx.clear()
 
-        error_count = sum(1 for e in self.validation_errors if e.severity == "error")
-        warning_count = sum(1 for e in self.validation_errors if e.severity == "warning")
-        info_count = sum(1 for e in self.validation_errors if e.severity == "info")
+        error_count = warning_count = info_count = 0
+        all_processed = n > 0
 
-        self.error_count_label.setText(f"\u274C {error_count} errores")
-        self.warning_count_label.setText(f"\u26A0 {warning_count} advertencias")
-        self.info_count_label.setText(f"\u2139 {info_count} avisos")
+        bold_font = QFont("", -1, QFont.Weight.Bold)
+        sev_colors = {
+            "error": QColor("#e74c3c"),
+            "warning": QColor("#f39c12"),
+            "info": QColor("#3498db"),
+        }
+        status_colors = {
+            self.STATUS_PENDING[1]: QColor(self.STATUS_PENDING[2]),
+            self.STATUS_ACCEPTED[1]: QColor(self.STATUS_ACCEPTED[2]),
+            self.STATUS_EXCLUDED[1]: QColor(self.STATUS_EXCLUDED[2]),
+            self.STATUS_IGNORED[1]: QColor(self.STATUS_IGNORED[2]),
+        }
 
-        all_processed = len(self.validation_errors) > 0
+        for row in range(visible_n):
+            err = errors[row]
+            self._row_to_idx[row] = row
 
-        for idx, err in enumerate(self.validation_errors):
-            row = self.errors_table.rowCount()
-            self.errors_table.insertRow(row)
-            self.errors_table.setRowHeight(row, 26)
-            self._row_to_idx[row] = idx
-
-            cb = QCheckBox()
-            cb.setChecked(err.resolved)
-            cb.setStyleSheet("margin-left: 5px;")
-            cb.toggled.connect(lambda checked, r=row: self._on_checkbox_toggled(r, checked))
-            self.errors_table.setCellWidget(row, 0, cb)
-
+            if err.severity == "error":
+                error_count += 1
+            elif err.severity == "warning":
+                warning_count += 1
+            else:
+                info_count += 1
             if not err.resolved:
                 all_processed = False
 
+            check_item = QTableWidgetItem()
+            check_item.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            check_item.setCheckState(
+                Qt.CheckState.Checked if err.resolved else Qt.CheckState.Unchecked
+            )
+            self.errors_table.setItem(row, 0, check_item)
+
             icon, text, color = self._get_status_info(err)
             status_item = QTableWidgetItem(f" {icon} {text}")
-            status_item.setForeground(QColor(color))
-            status_item.setFont(QFont("", -1, QFont.Weight.Bold))
+            status_item.setForeground(status_colors.get(text, QColor(color)))
+            status_item.setFont(bold_font)
             self.errors_table.setItem(row, 1, status_item)
 
             self.errors_table.setItem(row, 2, QTableWidgetItem(err.issue_type))
 
             severity_item = QTableWidgetItem(err.severity.upper())
-            sev_color = {
-                "error": "#e74c3c", "warning": "#f39c12", "info": "#3498db"
-            }.get(err.severity, "#7f8c8d")
-            severity_item.setForeground(QColor(sev_color))
-            severity_item.setFont(QFont("", -1, QFont.Weight.Bold))
+            severity_item.setForeground(sev_colors.get(err.severity, QColor("#7f8c8d")))
+            severity_item.setFont(bold_font)
             self.errors_table.setItem(row, 3, severity_item)
 
             self.errors_table.setItem(row, 4, QTableWidgetItem(err.file or ""))
@@ -407,11 +431,19 @@ class ValidationPage(QWidget):
             self.errors_table.setItem(row, 7, QTableWidgetItem(""))
             self.errors_table.setItem(row, 8, QTableWidgetItem(err.message))
 
+        self.error_count_label.setText(f"\u274C {error_count} errores")
+        self.warning_count_label.setText(f"\u26A0 {warning_count} advertencias")
+        self.info_count_label.setText(f"\u2139 {info_count} avisos")
+
         self.select_all_cb.blockSignals(True)
         self.select_all_cb.setChecked(all_processed)
         self.select_all_cb.blockSignals(False)
 
+        self._resolved_count = sum(1 for e in errors if e.resolved)
         self._update_checked_count()
+
+        self.errors_table.setUpdatesEnabled(True)
+        self.errors_table.setSortingEnabled(True)
         self._rebuilding = False
 
     def _get_status_info(self, err):
@@ -425,20 +457,37 @@ class ValidationPage(QWidget):
             return self.STATUS_IGNORED
         return self.STATUS_PENDING
 
-    def _on_checkbox_toggled(self, row, checked):
+    def _on_item_changed(self, item):
         if self._rebuilding:
             return
+        if item.column() != 0:
+            return
+        row = item.row()
         idx = self._row_to_idx.get(row)
-        if idx is not None and idx < len(self.validation_errors):
-            self.validation_errors[idx].resolved = checked
-            if not checked:
-                self.validation_errors[idx].resolution = ""
+        if idx is None or idx >= len(self.validation_errors):
+            return
+        err = self.validation_errors[idx]
+        checked = item.checkState() == Qt.CheckState.Checked
+        if checked == err.resolved:
+            return
+        err.resolved = checked
+        if not checked:
+            err.resolution = ""
+        self._resolved_count += 1 if checked else -1
+        self._resolved_count = max(0, self._resolved_count)
         self._update_checked_count()
 
+        icon, text, color = self._get_status_info(err)
+        status_item = self.errors_table.item(row, 1)
+        if status_item is not None:
+            status_item.setText(f" {icon} {text}")
+
     def _update_checked_count(self):
-        resolved = sum(1 for e in self.validation_errors if e.resolved)
         total = len(self.validation_errors)
-        self.checked_label.setText(f"{resolved} de {total} procesadas")
+        text = f"{self._resolved_count} de {total} procesadas"
+        if total > self.MAX_VISIBLE_ERRORS:
+            text += f"  (mostrando las {self.MAX_VISIBLE_ERRORS} primeras)"
+        self.checked_label.setText(text)
 
     def _toggle_all(self, checked):
         for idx in range(len(self.validation_errors)):
